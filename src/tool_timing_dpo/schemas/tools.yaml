@@ -1,0 +1,57 @@
+# 13 voice-agent tool schemas. See project doc Section 2.
+# Deliberately mixed complexity: single-required-slot tools keep a portion of
+# labeling trivially unambiguous; multi-slot tools with optional params are
+# where "sufficient-but-incomplete" ambiguity naturally arises.
+
+tools:
+  - name: book_flight
+    required: [destination, date]
+    optional: [class, num_passengers]
+
+  - name: search_restaurant
+    required: [cuisine, location]
+    optional: [time, party_size]
+
+  - name: schedule_appointment
+    required: [service_type, date]
+    optional: [preferred_time, provider]
+
+  - name: check_order_status
+    required: [order_id]
+    optional: []
+
+  - name: set_reminder
+    required: [task_description, datetime]
+    optional: [recurrence]
+
+  - name: transfer_to_agent
+    required: [reason]
+    optional: [department]
+
+  - name: look_up_account_balance
+    required: [account_type]
+    optional: []
+
+  - name: cancel_subscription
+    required: [subscription_id]
+    optional: [reason]
+
+  - name: control_smart_device
+    required: [device_name, action]
+    optional: [value]
+
+  - name: book_ride
+    required: [pickup_location, destination]
+    optional: [ride_type, scheduled_time]
+
+  - name: send_message
+    required: [recipient, message_content]
+    optional: [urgency]
+
+  - name: check_weather
+    required: [location]
+    optional: [date]
+
+  - name: play_media
+    required: [media_title]
+    optional: [media_type, device]

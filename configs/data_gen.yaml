@@ -1,0 +1,14 @@
+seed: 42
+
+tools_file: src/tool_timing_dpo/schemas/tools.yaml
+
+scenarios_per_tool: 150      # tune during Week 1 based on realized label balance
+structural_fraction: 0.75    # target split: structural vs LLM-judged ambiguous subset
+wrong_tool_fraction: 0.10    # fraction of total examples reserved as wrong-tool negatives
+
+surface_realism_model: claude-haiku-4-5-20251001
+judge_model: claude-haiku-4-5-20251001
+
+late_turn_threshold: 2       # turns since all required slots filled before labeling "late"
+
+output_dir: data/generated
