@@ -16,6 +16,7 @@ wandb>=0.17
 
 # LLM API (data generation + judge labeling)
 anthropic>=0.34
+litellm>=1.40
 
 # Eval / utils
 numpy>=1.26
@@ -25,3 +26,4 @@ scikit-learn>=1.5
 # Dev
 pytest>=8.0
 ruff>=0.5
+python-dotenv>=1.0

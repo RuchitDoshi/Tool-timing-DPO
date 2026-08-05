@@ -2,12 +2,8 @@ venv/
 __pycache__/
 *.pyc
 .env
-data/raw/
-data/transcripts/
-data/chunks/
+data/**/*.jsonl
 chroma_db/
-*.wav
-*.mp3
-*.m4a
 .DS_Store
 *.ruff_cache
+**/*.egg-info
