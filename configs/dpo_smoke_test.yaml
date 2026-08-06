@@ -1,0 +1,21 @@
+beta: 0.1
+learning_rate: 7.0e-6
+num_train_epochs: 1
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 1
+gradient_checkpointing: true
+bf16: true
+dataset_num_proc: 1
+
+max_prompt_length: 512
+max_length: 768
+
+max_steps: 25          # hard cap — overrides epoch count, stops after 5 steps
+logging_steps: 1
+eval_steps: 5
+save_steps: 999999    # effectively disabled for the smoke test
+
+output_dir: checkpoints/smoke_test
+wandb_project: tool-timing-dpo-smoke
+
+data_path: data/generated/dpo_train.jsonl

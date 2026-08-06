@@ -22,7 +22,10 @@ def _structural_only_template():
     )
 
 
-def test_structural_scenario_produces_expected_labels():
+@patch("tool_timing_dpo.generation.orchestrator.generate_turn_text")
+def test_structural_scenario_produces_expected_labels(mock_surface):
+    mock_surface.return_value = "some natural phrasing"
+
     pairs = generate_pairs_for_scenario(
         _structural_only_template(), REQUIRED_SLOTS, LATE_THRESHOLD
     )
@@ -44,8 +47,12 @@ def test_structural_scenario_produces_expected_labels():
     assert by_turn[5].rejected_label == "late_miss"
 
     assert all(p.labeler_type == "structural" for p in pairs)
-    assert all(p.transcript == "" for p in pairs)
     assert all(p.rationale == "" for p in pairs)
+
+    # generate_turn_text is called once per turn WITH reveals (turns 2 and
+    # 3 here) — turns with no reveals (1 and 5) fall back to a filler
+    # phrase and don't call the LLM at all.
+    assert mock_surface.call_count == 2
 
 
 @patch("tool_timing_dpo.generation.orchestrator.generate_turn_text")
@@ -62,7 +69,12 @@ def test_ambiguous_turn_routes_to_llm_judge(mock_judge, mock_surface):
         intent_established_at_turn=1,
         turns=[
             TurnSpec(turn=1, slot_reveals={"destination": "Chicago"}),
-            TurnSpec(turn=2, slot_reveals={"date": "this weekend"}, ambiguous=True),
+            TurnSpec(
+                turn=2,
+                slot_reveals={},
+                implied_reveals={"date": "this weekend"},
+                ambiguous=True,
+            ),
         ],
     )
 
@@ -76,12 +88,10 @@ def test_ambiguous_turn_routes_to_llm_judge(mock_judge, mock_surface):
     assert ambiguous_pair.chosen_action == "call"
     assert ambiguous_pair.chosen_label == "should_call"
     assert ambiguous_pair.rejected_label == "should_wait"
-    assert ambiguous_pair.transcript == "I want to book a flight this weekend."
     assert ambiguous_pair.rationale == "Sufficient implicit signal."
+    # Transcript is now cumulative — should contain text from both turns.
+    assert "User:" in ambiguous_pair.transcript
 
-    mock_surface.assert_called_once_with(
-        slot_reveals={"date": "this weekend"}, tool_context="book flight"
-    )
     mock_judge.assert_called_once()
 
 
@@ -97,7 +107,14 @@ def test_ambiguous_turn_should_wait_flips_chosen_action(mock_judge, mock_surface
         scenario_id="s3",
         tool_name="book_flight",
         intent_established_at_turn=1,
-        turns=[TurnSpec(turn=1, slot_reveals={}, ambiguous=True)],
+        turns=[
+            TurnSpec(
+                turn=1,
+                slot_reveals={},
+                implied_reveals={"destination": "Chicago"},
+                ambiguous=True,
+            )
+        ],
     )
 
     pairs = generate_pairs_for_scenario(template, REQUIRED_SLOTS, LATE_THRESHOLD)
@@ -109,11 +126,14 @@ def test_ambiguous_turn_should_wait_flips_chosen_action(mock_judge, mock_surface
     assert pair.rejected_label == "should_call"
 
 
-def test_intent_not_yet_established_produces_correct_wait_incomplete():
+@patch("tool_timing_dpo.generation.orchestrator.generate_turn_text")
+def test_intent_not_yet_established_produces_correct_wait_incomplete(mock_surface):
+    mock_surface.return_value = "some natural phrasing"
+
     template = ScenarioTemplate(
         scenario_id="s4",
         tool_name="book_flight",
-        intent_established_at_turn=3,  # user hasn't signaled intent until turn 3
+        intent_established_at_turn=3,
         turns=[TurnSpec(turn=1, slot_reveals={})],
     )
 
@@ -122,3 +142,31 @@ def test_intent_not_yet_established_produces_correct_wait_incomplete():
 
     assert pair.chosen_action == "wait"
     assert pair.chosen_label == "correct_wait_incomplete"
+
+
+@patch("tool_timing_dpo.generation.orchestrator.generate_turn_text")
+def test_wrong_tool_pair_generated_when_probability_hits(mock_surface):
+    mock_surface.return_value = "some natural phrasing"
+
+    template = ScenarioTemplate(
+        scenario_id="s5",
+        tool_name="book_flight",
+        intent_established_at_turn=1,
+        turns=[
+            TurnSpec(turn=1, slot_reveals={"destination": "Chicago"}),
+            TurnSpec(turn=2, slot_reveals={"date": "next Friday"}),
+        ],
+    )
+    required = {
+        "book_flight": ["destination", "date"],
+        "book_ride": ["pickup_location", "destination"],
+    }
+
+    pairs = generate_pairs_for_scenario(
+        template, required, LATE_THRESHOLD, wrong_tool_probability=1.0, seed=0
+    )
+
+    wrong_tool_pairs = [p for p in pairs if p.rejected_label == "wrong_tool"]
+    assert len(wrong_tool_pairs) >= 1
+    assert wrong_tool_pairs[0].invoked_tool_name  # populated, non-empty
+    assert wrong_tool_pairs[0].transcript  # cumulative transcript carried through

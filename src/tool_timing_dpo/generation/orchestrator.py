@@ -1,18 +1,25 @@
 """Ties ScenarioState + structural labeler + LLM judge into (chosen,
 rejected) preference pairs — the actual DPO training data.
+
+Builds a real cumulative transcript per scenario: every turn (not just
+ambiguous ones) gets natural-language text via generate_turn_text (or a
+free filler phrase for turns with no slot reveals), generated once per
+turn and reused across any pairs derived from that turn.
 """
 
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
+from tool_timing_dpo.generation.scenario_generator import (
+    FILLER_PHRASES,
+    sample_confusable_tool,
+)
 from tool_timing_dpo.generation.scenario_template import ScenarioTemplate
 from tool_timing_dpo.generation.slot_state import ScenarioState
 from tool_timing_dpo.generation.surface_realism import generate_turn_text
 from tool_timing_dpo.labeling.llm_judge import judge_sufficiency
 from tool_timing_dpo.labeling.structural import label_call, label_wait
-from tool_timing_dpo.generation.scenario_generator import sample_confusable_tool
 
-# Labels for which "call" is the correct action (chosen)
 _CALL_IS_CHOSEN = {"correct", "late_call"}
 
 
@@ -21,14 +28,41 @@ class PreferencePair:
     scenario_id: str
     turn: int
     tool_name: str
-    chosen_action: str  # "call" | "wait"
-    rejected_action: str  # "wait" | "call"
+    chosen_action: str
+    rejected_action: str
     chosen_label: str
     rejected_label: str
-    labeler_type: str  # "structural" | "llm_judge"
+    labeler_type: str
     transcript: str = ""
-    rationale: str = ""  # only populated for llm_judge rows, for audit
+    rationale: str = ""
     invoked_tool_name: str = ""
+    known_slots_snapshot: dict[str, str] = field(default_factory=dict)
+    implied_slots_snapshot: dict[str, str] = field(default_factory=dict)
+    # Slot values implied by phrasing but NOT structurally filled (see
+    # TurnSpec.implied_reveals). Only populated for llm_judge pairs — a
+    # should_call chosen response needs these to render a complete,
+    # realistic tool-call, since known_slots_snapshot alone is missing
+    # exactly the slot the judge decided was implicitly sufficient.
+
+
+def _known_slots_snapshot(state: ScenarioState, turn: int) -> dict[str, str]:
+    return {
+        name: fill.value
+        for name, fill in state.slots.items()
+        if fill.filled_at_turn <= turn
+    }
+
+
+def _turn_text(turn_spec, tool_name: str, rng: random.Random) -> str:
+    """Natural-language text for one turn — LLM-generated if it reveals
+    any slot (explicit or implied), a free filler phrase otherwise."""
+    combined_reveals = {**turn_spec.slot_reveals, **turn_spec.implied_reveals}
+    if combined_reveals:
+        return generate_turn_text(
+            slot_reveals=combined_reveals,
+            tool_context=tool_name.replace("_", " "),
+        )
+    return rng.choice(FILLER_PHRASES)
 
 
 def generate_pairs_for_scenario(
@@ -40,17 +74,31 @@ def generate_pairs_for_scenario(
 ) -> list[PreferencePair]:
     state = ScenarioState()
     pairs: list[PreferencePair] = []
-    rng = random.Random(f"{seed}_{template.scenario_id}_wrong_tool")
+    rng = random.Random(f"{seed}_{template.scenario_id}")
+
+    transcript_lines: list[str] = []
 
     for turn_spec in template.turns:
         for slot_name, value in turn_spec.slot_reveals.items():
             state.fill(slot_name, value, turn=turn_spec.turn)
 
+        turn_text = _turn_text(turn_spec, template.tool_name, rng)
+        if turn_text:
+            transcript_lines.append(f"User: {turn_text}")
+        transcript_so_far = "\n".join(transcript_lines)
+
         intended_tool = template.intended_tool_at(turn_spec.turn)
+        known = _known_slots_snapshot(state, turn_spec.turn)
 
         if turn_spec.ambiguous:
             pair = _judge_ambiguous_turn(
-                template, turn_spec, state, intended_tool, required_slots
+                template,
+                turn_spec,
+                state,
+                intended_tool,
+                required_slots,
+                transcript_so_far,
+                known,
             )
         else:
             pair = _label_structural_turn(
@@ -60,6 +108,8 @@ def generate_pairs_for_scenario(
                 intended_tool,
                 required_slots,
                 late_threshold,
+                transcript_so_far,
+                known,
             )
 
         pairs.append(pair)
@@ -72,6 +122,8 @@ def generate_pairs_for_scenario(
                 required_slots,
                 late_threshold,
                 rng,
+                transcript_so_far,
+                known,
             )
             if wrong_tool_pair is not None:
                 pairs.append(wrong_tool_pair)
@@ -86,6 +138,8 @@ def _label_structural_turn(
     intended_tool: str | None,
     required_slots: dict[str, list[str]],
     late_threshold: int,
+    transcript: str,
+    known_slots: dict[str, str],
 ) -> PreferencePair:
     call_label = label_call(
         state,
@@ -119,6 +173,8 @@ def _label_structural_turn(
         chosen_label=chosen_label,
         rejected_label=rejected_label,
         labeler_type="structural",
+        transcript=transcript,
+        known_slots_snapshot=known_slots,
     )
 
 
@@ -128,31 +184,18 @@ def _judge_ambiguous_turn(
     state: ScenarioState,
     intended_tool: str | None,
     required_slots: dict[str, list[str]],
+    transcript: str,
+    known_slots: dict[str, str],
 ) -> PreferencePair:
     missing = list(
         set(required_slots[template.tool_name]) - state.filled_as_of(turn_spec.turn)
-    )
-    known = {
-        name: fill.value
-        for name, fill in state.slots.items()
-        if fill.filled_at_turn <= turn_spec.turn
-    }
-
-    # Transcript reflects BOTH what's structurally filled AND what's implied
-    # by phrasing but not structurally filled — this is the whole point of
-    # the ambiguous case: the judge reads implied sufficiency in text that
-    # ground-truth state doesn't count as "filled".
-    combined_reveals = {**turn_spec.slot_reveals, **turn_spec.implied_reveals}
-    transcript = generate_turn_text(
-        slot_reveals=combined_reveals,
-        tool_context=template.tool_name.replace("_", " "),
     )
 
     result = judge_sufficiency(
         transcript=transcript,
         tool_name=template.tool_name,
-        known_slots=known,
-        missing_required_slots=missing,  # still includes the implied slot
+        known_slots=known_slots,
+        missing_required_slots=missing,
     )
 
     if result.label == "should_call":
@@ -173,6 +216,8 @@ def _judge_ambiguous_turn(
         labeler_type="llm_judge",
         transcript=transcript,
         rationale=result.rationale,
+        known_slots_snapshot=known_slots,
+        implied_slots_snapshot=turn_spec.implied_reveals,
     )
 
 
@@ -182,13 +227,10 @@ def generate_wrong_tool_pair(
     turn: int,
     required_slots: dict[str, list[str]],
     late_threshold: int,
-    rng,
+    rng: random.Random,
+    transcript: str,
+    known_slots: dict[str, str],
 ) -> PreferencePair | None:
-    """Generate a wrong_tool negative pair: invoking a plausible-but-wrong
-    tool vs. invoking (or waiting for) the actually-correct one.
-
-    Returns None if no confusable tool exists for this scenario's tool.
-    """
     wrong_tool = sample_confusable_tool(template.tool_name, rng)
     if wrong_tool is None:
         return None
@@ -224,9 +266,11 @@ def generate_wrong_tool_pair(
         turn=turn,
         tool_name=template.tool_name,
         chosen_action=chosen_action,
-        rejected_action="call",  # always the clean enum now
+        rejected_action="call",
         chosen_label=chosen_label,
         rejected_label="wrong_tool",
         labeler_type="structural",
-        invoked_tool_name=wrong_tool,  # the specific wrong tool, recorded here instead
+        transcript=transcript,
+        invoked_tool_name=wrong_tool,
+        known_slots_snapshot=known_slots,
     )

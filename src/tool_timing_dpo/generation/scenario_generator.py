@@ -60,6 +60,14 @@ _TOOL_CONFUSIONS: dict[str, list[str]] = {
     "play_media": ["control_smart_device"],
 }
 
+FILLER_PHRASES = [
+    "um, let me think",
+    "actually hold on",
+    "one sec",
+    "sorry, go ahead",
+    "yeah okay",
+]
+
 
 def sample_confusable_tool(tool_name: str, rng: random.Random) -> str | None:
     """Pick a plausible-but-wrong tool to confuse with `tool_name`, if any."""
