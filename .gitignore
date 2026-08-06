@@ -7,3 +7,5 @@ chroma_db/
 .DS_Store
 *.ruff_cache
 **/*.egg-info
+checkppoints/
+wandb/
