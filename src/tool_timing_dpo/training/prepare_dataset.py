@@ -46,7 +46,12 @@ def stratified_split(
 
 
 def main():
+    from transformers import AutoTokenizer
+    from tool_timing_dpo.generation.tool_registry import load_tool_schemas
     from tool_timing_dpo.training.format_pairs import format_pair
+
+    tokenizer = AutoTokenizer.from_pretrained("Qwen/Qwen2.5-1.5B-Instruct")
+    tools = load_tool_schemas()
 
     raw_records = load_pairs("data/generated/preference_pairs.jsonl")
     train_raw, eval_raw = stratified_split(raw_records, eval_fraction=0.15, seed=42)
@@ -58,11 +63,10 @@ def main():
         with open(out_path, "w") as f:
             for raw in split_raw:
                 pair = _PairRecord(raw)
-                formatted = format_pair(pair, seed=42)
+                formatted = format_pair(pair, tokenizer, tools, seed=42)
                 f.write(json.dumps(formatted) + "\n")
         print(f"{split_name}: {len(split_raw)} records -> {out_path}")
 
-    # Sanity check: print label distribution per split
     for split_name, split_raw in [("train", train_raw), ("eval", eval_raw)]:
         counts = defaultdict(int)
         for r in split_raw:

@@ -11,6 +11,8 @@ literal phrase.
 import json
 import random
 
+from tool_timing_dpo.generation.tool_registry import render_tools_system_message
+
 _WAIT_RESPONSES = [
     "Got it, let me know when you have the rest of the details.",
     "Sure — anything else I should know before I go ahead?",
@@ -47,16 +49,26 @@ def _render_action(
     return _render_wait(rng)
 
 
-def build_prompt(transcript: str, tool_name: str) -> str:
-    """Minimal prompt — extend with system/tool-schema context once wired
-    into the actual DPOTrainer input format."""
-    return transcript or f"(scripted conversation turn — tool: {tool_name})"
+def build_prompt(transcript: str, tool_name: str, tokenizer, tools: list[dict]) -> str:
+    """Builds the FINAL chat-templated prompt string — system message with
+    tool schema + user turn — so training and eval see identical text,
+    with no template mismatch between the two.
+    """
+    system_content = render_tools_system_message(tools)
+    user_content = transcript or f"(scripted conversation turn — tool: {tool_name})"
+    messages = [
+        {"role": "system", "content": system_content},
+        {"role": "user", "content": user_content},
+    ]
+    return tokenizer.apply_chat_template(
+        messages, tokenize=False, add_generation_prompt=True
+    )
 
 
-def format_pair(pair, seed: int = 0) -> dict[str, str]:
+def format_pair(pair, tokenizer, tools: list[dict], seed: int = 0) -> dict[str, str]:
     """Convert one PreferencePair into a DPOTrainer-ready record."""
     rng = random.Random(f"{seed}_{pair.scenario_id}_{pair.turn}")
-    prompt = build_prompt(pair.transcript, pair.tool_name)
+    prompt = build_prompt(pair.transcript, pair.tool_name, tokenizer, tools)
 
     chosen = _render_action(
         pair.chosen_action,
@@ -74,4 +86,9 @@ def format_pair(pair, seed: int = 0) -> dict[str, str]:
         implied_slots=pair.implied_slots_snapshot,
     )
 
-    return {"prompt": prompt, "chosen": chosen, "rejected": rejected}
+    return {
+        "prompt": prompt,
+        "chosen": chosen,
+        "rejected": rejected,
+        "chosen_label": pair.chosen_label,
+    }

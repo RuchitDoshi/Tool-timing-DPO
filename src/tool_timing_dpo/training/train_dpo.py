@@ -98,6 +98,7 @@ def main():
         report_to="wandb" if use_wandb else "none",
         eval_strategy="steps",
         dataset_num_proc=dpo_cfg.get("dataset_num_proc", 1),
+        per_device_eval_batch_size=dpo_cfg.get("per_device_eval_batch_size", 1),
     )
     if "max_steps" in dpo_cfg:
         training_kwargs["max_steps"] = dpo_cfg["max_steps"]
